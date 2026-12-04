@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // xewe-chill-os/tests/unit/test_curve.cpp
 // Built and run by tests/unit/test_fan.py::test_curve_unit_gpp; exits non-zero on a failure.
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -158,19 +159,33 @@ int main() {
         CHECK(state && flips == 2); // on again only at 22.0 C
     }
 
-    // ---- colours: cold/hot selection ----
+    // ---- colours: gradient over the curve, gamma last ----
     {
-        const Rgb cold{0, 255, 255}, hot{255, 0, 0};
-        CHECK(same(led_colour(def, 10.0f, cold, hot), cold));
-        CHECK(same(led_colour(def, 22.0f, cold, hot), cold));
-        CHECK(same(led_colour(def, 32.0f, cold, hot), hot));
-        CHECK(same(led_colour(def, 255.0f, cold, hot), hot));
-        CHECK(same(led_colour(def, nan, cold, hot), hot));
-        CHECK(same(led_colour(def, 27.0f, cold, hot), (Rgb{127, 127, 127}))); // midway, truncated
-        CHECK(same(led_colour(none, 30.0f, cold, hot), hot));
-        const std::vector<Pt> one = {{30.0f, 50}};
-        CHECK(same(led_colour(one, 29.0f, cold, hot), cold));
-        CHECK(same(led_colour(one, 30.0f, cold, hot), hot));
+        std::vector<GradientStop> g;
+        CHECK(parse_gradient(DEFAULT_GRADIENT, g) && g.size() == 4);
+        CHECK(g[1].pos == 0.35f && g[1].c.r == 0x96 && g[1].c.g == 0x8C && g[1].c.b == 0xFF);
+        CHECK(gradient_spec(g) == "0:00FFFF,0.35:968CFF,0.6:FF8000,1:FF0000");
+        const Rgb cyan{0, 255, 255}, red{255, 0, 0};
+        CHECK(same(led_colour(def, 10.0f, g, 1.0f), cyan));
+        CHECK(same(led_colour(def, 22.0f, g, 1.0f), cyan));
+        CHECK(same(led_colour(def, 32.0f, g, 1.0f), red));
+        CHECK(same(led_colour(def, 255.0f, g, 1.0f), red));
+        CHECK(same(led_colour(def, nan, g, 2.2f), red));
+        CHECK(same(led_colour(none, 30.0f, g, 1.0f), red));
+        // 0.6 of 22..32 is 28: the orange stop, then gamma 2.2 on 128 -> 56
+        CHECK(same(led_colour(def, 28.0f, g, 1.0f), (Rgb{255, 128, 0})));
+        CHECK(same(led_colour(def, 28.0f, g, 2.2f), (Rgb{255, 56, 0})));
+        // halfway between periwinkle (0.35) and orange (0.6), no gamma
+        CHECK(same(gradient_at(g, 0.475f), (Rgb{203, 134, 128})));
+        CHECK(same(apply_gamma(Rgb{0, 128, 255}, 1.0f), (Rgb{0, 128, 255})));
+        std::vector<GradientStop> bad;
+        CHECK(!parse_gradient("0:00FFFF", bad)); // one stop
+        CHECK(!parse_gradient("0.1:00FFFF,1:FF0000", bad)); // does not start at 0
+        CHECK(!parse_gradient("0:00FFFF,0.9:FF0000", bad)); // does not end at 1
+        CHECK(!parse_gradient("0:00FFFF,0.5:FF8000,0.4:FF00FF,1:FF0000", bad)); // not rising
+        CHECK(!parse_gradient("0:00FFF,1:FF0000", bad)); // short hex
+        CHECK(!parse_gradient("0:GGFFFF,1:FF0000", bad)); // not hex
+        CHECK(parse_gradient("0:#00ffff,1:ff0000", bad) && bad.size() == 2);
     }
 
     {

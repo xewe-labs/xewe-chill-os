@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -178,22 +179,137 @@ template <class P> bool parse_curve_spec(const std::string& spec, std::vector<P>
     return true;
 }
 
-// NaN shows the hot colour.
-template <class P> Rgb led_colour(const std::vector<P>& points, float temp, Rgb cold, Rgb hot) {
-    if (points.empty() || std::isnan(temp))
-        return hot;
-    const float min_t = points.front().temp;
-    const float max_t = points.back().temp;
-    if (temp >= max_t || !(max_t > min_t))
-        return temp < min_t ? cold : hot;
-    if (temp <= min_t)
-        return cold;
-    const float t = (temp - min_t) / (max_t - min_t);
-    Rgb out;
-    out.r = static_cast<uint8_t>(cold.r + (static_cast<float>(hot.r) - cold.r) * t);
-    out.g = static_cast<uint8_t>(cold.g + (static_cast<float>(hot.g) - cold.g) * t);
-    out.b = static_cast<uint8_t>(cold.b + (static_cast<float>(hot.b) - cold.b) * t);
-    return out;
+// ---- strip colour: a gradient of stops over 0..1, stretched over the curve's first..last point
+
+constexpr size_t MAX_STOPS = 8;
+constexpr float MIN_GAMMA = 1.0f; // 1 = none
+constexpr float MAX_GAMMA = 3.0f;
+// Cyan, periwinkle, orange, red: no green between cold and hot. Gamma 2.2 makes the steps even.
+constexpr const char* DEFAULT_GRADIENT = "0:00FFFF,0.35:968CFF,0.6:FF8000,1:FF0000";
+constexpr float DEFAULT_GAMMA = 2.2f;
+
+struct GradientStop {
+    float pos = 0.0f; // 0..1
+    Rgb c;
+};
+
+inline int hex_digit(char ch) {
+    if (ch >= '0' && ch <= '9')
+        return ch - '0';
+    ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+    return (ch >= 'A' && ch <= 'F') ? ch - 'A' + 10 : -1;
+}
+
+inline bool parse_rgb(const std::string& s, Rgb& out) {
+    const size_t off = (!s.empty() && s[0] == '#') ? 1 : 0;
+    if (s.size() != off + 6)
+        return false;
+    uint8_t v[3];
+    for (size_t i = 0; i < 3; ++i) {
+        const int hi = hex_digit(s[off + 2 * i]), lo = hex_digit(s[off + 2 * i + 1]);
+        if (hi < 0 || lo < 0)
+            return false;
+        v[i] = static_cast<uint8_t>(hi * 16 + lo);
+    }
+    out = Rgb{v[0], v[1], v[2]};
+    return true;
+}
+
+// "P:RRGGBB,..." with P from 0 to 1, rising, the first 0 and the last 1, 2 to MAX_STOPS stops.
+inline bool parse_gradient(const std::string& spec, std::vector<GradientStop>& out) {
+    out.clear();
+    size_t pos = 0;
+    while (pos <= spec.size()) {
+        const size_t comma = spec.find(',', pos);
+        const std::string item =
+            spec.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos);
+        const size_t colon = item.find(':');
+        if (colon == std::string::npos || colon == 0 || out.size() >= MAX_STOPS)
+            return false;
+        const std::string p = item.substr(0, colon);
+        char* end = nullptr;
+        GradientStop st;
+        st.pos = std::strtof(p.c_str(), &end);
+        if (end == p.c_str() || *end != '\0' || !std::isfinite(st.pos) || st.pos < 0.0f ||
+            st.pos > 1.0f || !parse_rgb(item.substr(colon + 1), st.c))
+            return false;
+        if (!out.empty() && !(st.pos > out.back().pos))
+            return false;
+        out.push_back(st);
+        if (comma == std::string::npos)
+            break;
+        pos = comma + 1;
+    }
+    return out.size() >= 2 && out.front().pos == 0.0f && out.back().pos == 1.0f;
+}
+
+inline std::string to_hex(Rgb c) {
+    static const char* d = "0123456789ABCDEF";
+    std::string s = "#";
+    for (const uint8_t v : {c.r, c.g, c.b}) {
+        s += d[v >> 4];
+        s += d[v & 15];
+    }
+    return s;
+}
+
+inline std::string gradient_spec(const std::vector<GradientStop>& stops) {
+    std::string s;
+    for (const auto& st : stops) {
+        if (!s.empty())
+            s += ',';
+        char buf[16];
+        std::snprintf(buf, sizeof(buf), "%g", static_cast<double>(st.pos));
+        s += buf;
+        s += ':';
+        s += to_hex(st.c).substr(1);
+    }
+    return s;
+}
+
+// Straight RGB blend between the two stops around t; t outside 0..1 clamps.
+inline Rgb gradient_at(const std::vector<GradientStop>& stops, float t) {
+    if (stops.empty())
+        return Rgb{};
+    if (!(t > stops.front().pos))
+        return stops.front().c;
+    for (size_t i = 0; i + 1 < stops.size(); ++i) {
+        const GradientStop& a = stops[i];
+        const GradientStop& b = stops[i + 1];
+        if (t <= b.pos) {
+            const float u = (t - a.pos) / (b.pos - a.pos);
+            auto mix = [u](uint8_t x, uint8_t y) {
+                return static_cast<uint8_t>(std::lround(x + (static_cast<float>(y) - x) * u));
+            };
+            return Rgb{mix(a.c.r, b.c.r), mix(a.c.g, b.c.g), mix(a.c.b, b.c.b)};
+        }
+    }
+    return stops.back().c;
+}
+
+inline Rgb apply_gamma(Rgb c, float gamma) {
+    if (!(gamma > 1.0f))
+        return c;
+    auto g = [gamma](uint8_t v) {
+        return static_cast<uint8_t>(std::lround(255.0f * std::pow(v / 255.0f, gamma)));
+    };
+    return Rgb{g(c.r), g(c.g), g(c.b)};
+}
+
+// NaN shows the hot end. The gradient spans the curve's first..last point; gamma is applied last.
+template <class P>
+Rgb led_colour(
+    const std::vector<P>& points, float temp, const std::vector<GradientStop>& stops, float gamma) {
+    float t = 1.0f;
+    if (!points.empty() && !std::isnan(temp)) {
+        const float min_t = points.front().temp;
+        const float max_t = points.back().temp;
+        if (max_t > min_t)
+            t = (temp - min_t) / (max_t - min_t);
+        else
+            t = temp < min_t ? 0.0f : 1.0f;
+    }
+    return apply_gamma(gradient_at(stops, t), gamma);
 }
 
 } // namespace curve_math

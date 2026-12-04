@@ -15,20 +15,6 @@
 #include "styles_css.h"
 
 namespace {
-curve_math::Rgb parse_or(const std::string& hex, curve_math::Rgb fallback) {
-    curve_math::Rgb c = fallback;
-    xewe::color::parse_hex_color(hex, c.r, c.g, c.b); // outputs untouched on failure
-    return c;
-}
-
-bool normalize_hex(const std::string& hex, std::string& out) {
-    uint8_t r, g, b;
-    if (!xewe::color::parse_hex_color(hex, r, g, b))
-        return false;
-    out = xewe::color::to_hex_color(r, g, b);
-    return true;
-}
-
 // `exact` lets an edge colour be shown exactly instead of `step` short
 bool moved(const std::array<uint8_t, 3>& shown, const std::array<uint8_t, 3>& target, int step,
     bool exact) {
@@ -51,7 +37,13 @@ bool same_curve(const std::vector<FanCurvePoint>& a, const std::vector<FanCurveP
 }
 } // namespace
 
-PadWeb::PadWeb(xewe::Os& host, Fan& fan_ref, Mlx90614& mlx90614_ref, Led& led_ref)
+// The led module cross-fades every colour change over XEWE_LED_MODE_FADE_MS; a change that
+// arrives mid-fade restarts the fade from the old frame, which shows as a jump.
+static_assert(XEWE_PAD_COLOR_MIN_MS >= XEWE_LED_MODE_FADE_MS,
+    "XEWE_PAD_COLOR_MIN_MS must not be shorter than the led module's colour fade");
+
+PadWeb::PadWeb(
+    xewe::Os& host, Fan& fan_ref, Mlx90614& mlx90614_ref, TempLan& temp_lan_ref, Led& led_ref)
     : xewe::Module(host,
           /* id                  */ "pad",
           /* name                */ "Pad",
@@ -61,19 +53,27 @@ PadWeb::PadWeb(xewe::Os& host, Fan& fan_ref, Mlx90614& mlx90614_ref, Led& led_re
           /* requires_init_setup */ false,
           /* can_be_disabled     */ false,
           /* has_cli_cmds        */ true),
-      fan(fan_ref), mlx90614(mlx90614_ref), led(led_ref) {
+      fan(fan_ref), mlx90614(mlx90614_ref), temp_lan(temp_lan_ref), led(led_ref) {
     // no add_requirement(): the page and the strip keep working while fan or mlx90614 is disabled
     mlx90614.listeners.add(this);
+    temp_lan.listeners.add(this);
 
-    register_command(
-        {"set_cold", "Set the strip colour at the curve's first point (cold): <RRGGBB|#RRGGBB>",
-            "$pad set_cold 00FFFF", 1,
-            [this](xewe::span<const std::string> args) { set_cold_cmd(args); }});
+    register_command({"set_cold", "Set the gradient's cold end (position 0): <RRGGBB|#RRGGBB>",
+        "$pad set_cold 00FFFF", 1,
+        [this](xewe::span<const std::string> args) { set_cold_cmd(args); }});
 
-    register_command(
-        {"set_hot", "Set the strip colour at the curve's last point (hot): <RRGGBB|#RRGGBB>",
-            "$pad set_hot FF0000", 1,
-            [this](xewe::span<const std::string> args) { set_hot_cmd(args); }});
+    register_command({"set_hot", "Set the gradient's hot end (position 1): <RRGGBB|#RRGGBB>",
+        "$pad set_hot FF0000", 1,
+        [this](xewe::span<const std::string> args) { set_hot_cmd(args); }});
+
+    register_command({"gradient",
+        "Set the strip gradient, positions 0 to 1 over the curve, or default: "
+        "<P:RRGGBB,...|default>",
+        "$pad gradient 0:00FFFF,0.35:968CFF,0.6:FF8000,1:FF0000", 1,
+        [this](xewe::span<const std::string> args) { gradient_cmd(args); }});
+
+    register_command({"gamma", "Set the strip gamma, 1.0 (none) to 3.0: <gamma>", "$pad gamma 2.2",
+        1, [this](xewe::span<const std::string> args) { gamma_cmd(args); }});
 
     register_command(
         {"lights", "Strip follows the temperature (on) or is left to $led (off): <on|off>",
@@ -94,16 +94,15 @@ void PadWeb::begin_routines_required() {
         // a blob without a readable `schema` is foreign too; it is never overwritten at boot
         os.serial.print("Pad: stored colours are from another firmware (schema " +
             std::to_string(stored.schema) + ", expected " + std::to_string(PadStore::SCHEMA) +
-            "); using the defaults until the next change");
+            "); using the default gradient until the next change");
         data = PadStore{};
     } else {
         data = std::move(stored);
-        std::string norm;
-        if (!normalize_hex(data.cold_color, norm))
-            data.cold_color = PadStore{}.cold_color;
-        if (!normalize_hex(data.hot_color, norm))
-            data.hot_color = PadStore{}.hot_color;
     }
+    if (!curve_math::parse_gradient(data.gradient, stops))
+        use_default_gradient();
+    if (data.gamma_x10 < 10 || data.gamma_x10 > 30)
+        data.gamma_x10 = PadStore{}.gamma_x10;
     last_update_ms = millis();
 }
 
@@ -117,6 +116,7 @@ void PadWeb::loop() {
 
 void PadWeb::reset(const bool verbose, const bool do_restart, const bool keep_enabled) {
     data = PadStore{};
+    use_default_gradient();
     // wipes the "pad" namespace: the next boot stores the default colours again
     Module::reset(verbose, do_restart, keep_enabled);
 }
@@ -125,7 +125,10 @@ std::string PadWeb::status(const bool verbose) const {
     std::string s = Module::status(false);
     s += std::string("\n  Lights: ") +
         (data.lights ? "on (strip follows the temperature)" : "off (strip left to $led)");
-    s += "\n  Cold color: " + data.cold_color + "\n  Hot color: " + data.hot_color;
+    s += "\n  Gradient: " + data.gradient;
+    char g[32];
+    snprintf(g, sizeof(g), "\n  Gamma: %.1f", data.gamma_x10 / 10.0);
+    s += g;
     char buf[64];
     if (std::isnan(temperature))
         snprintf(buf, sizeof(buf), "\n  Temperature: offline (no sensor reading)");
@@ -146,6 +149,11 @@ std::string PadWeb::status(const bool verbose) const {
 
 void PadWeb::on_temperature(float object_c, float, bool online) {
     temperature = online ? object_c : NAN;
+    fan.set_temperature(temperature, this);
+}
+
+void PadWeb::on_lan_temperature(float celsius, bool online) {
+    temperature = online ? celsius : NAN;
     fan.set_temperature(temperature, this);
 }
 
@@ -170,12 +178,13 @@ void PadWeb::update_lights(uint32_t now) {
             led.sync_mode(SOLID_MODE, this);
             changed = true;
         }
-        const curve_math::Rgb cold = parse_or(data.cold_color, {0, 255, 255});
-        const curve_math::Rgb hot = parse_or(data.hot_color, {255, 0, 0});
-        const curve_math::Rgb c = curve_math::led_colour(points, temperature, cold, hot);
+        const curve_math::Rgb c =
+            curve_math::led_colour(points, temperature, stops, data.gamma_x10 / 10.0f);
         const std::array<uint8_t, 3> target{c.r, c.g, c.b};
-        const bool edge = (c.r == cold.r && c.g == cold.g && c.b == cold.b) ||
-            (c.r == hot.r && c.g == hot.g && c.b == hot.b);
+        const float gamma = data.gamma_x10 / 10.0f;
+        auto is = [&c](const curve_math::Rgb& e) { return c.r == e.r && c.g == e.g && c.b == e.b; };
+        const bool edge = is(curve_math::apply_gamma(stops.front().c, gamma)) ||
+            is(curve_math::apply_gamma(stops.back().c, gamma));
         if (moved(led.get_rgb(), target, XEWE_PAD_COLOR_STEP, edge)) {
             led.sync_color(target, this);
             changed = true;
@@ -189,25 +198,49 @@ void PadWeb::update_lights(uint32_t now) {
 
 // ---- settings -----------------------------------------------------------------------------------
 
-bool PadWeb::set_cold_color(const std::string& hex, bool persist) {
-    std::string norm;
-    if (!normalize_hex(hex, norm))
+void PadWeb::use_default_gradient() {
+    data.gradient = curve_math::DEFAULT_GRADIENT;
+    curve_math::parse_gradient(data.gradient, stops);
+}
+
+bool PadWeb::set_end(bool hot, const std::string& hex, bool persist) {
+    curve_math::Rgb c;
+    if (!curve_math::parse_rgb(hex, c))
         return false;
-    if (norm == data.cold_color)
+    std::vector<curve_math::GradientStop> next = stops;
+    (hot ? next.back() : next.front()).c = c;
+    return set_gradient(curve_math::gradient_spec(next), persist);
+}
+
+bool PadWeb::set_cold_color(const std::string& hex, bool persist) {
+    return set_end(false, hex, persist);
+}
+
+bool PadWeb::set_hot_color(const std::string& hex, bool persist) {
+    return set_end(true, hex, persist);
+}
+
+bool PadWeb::set_gradient(const std::string& spec, bool persist) {
+    std::vector<curve_math::GradientStop> next;
+    if (!curve_math::parse_gradient(spec == "default" ? curve_math::DEFAULT_GRADIENT : spec, next))
+        return false;
+    const std::string norm = curve_math::gradient_spec(next);
+    if (norm == data.gradient)
         return true;
-    data.cold_color = norm;
+    data.gradient = norm;
+    stops = std::move(next);
     if (persist)
         save();
     return true;
 }
 
-bool PadWeb::set_hot_color(const std::string& hex, bool persist) {
-    std::string norm;
-    if (!normalize_hex(hex, norm))
+bool PadWeb::set_gamma(float gamma, bool persist) {
+    if (!(gamma >= curve_math::MIN_GAMMA && gamma <= curve_math::MAX_GAMMA))
         return false;
-    if (norm == data.hot_color)
+    const uint8_t x10 = static_cast<uint8_t>(std::lround(gamma * 10.0f));
+    if (x10 == data.gamma_x10)
         return true;
-    data.hot_color = norm;
+    data.gamma_x10 = x10;
     if (persist)
         save();
     return true;
@@ -227,8 +260,10 @@ void PadWeb::save() const {
 std::string PadWeb::get_ui_json() const {
     JsonDocument doc;
     JsonObject colors = doc["curve_edge_colors"].to<JsonObject>();
-    colors["start"] = data.cold_color;
-    colors["end"] = data.hot_color;
+    colors["start"] = curve_math::to_hex(stops.front().c);
+    colors["end"] = curve_math::to_hex(stops.back().c);
+    doc["gradient"] = data.gradient;
+    doc["gamma"] = data.gamma_x10 / 10.0f;
     JsonArray arr = doc["temp_curve"].to<JsonArray>();
     for (const auto& p : fan.get_curve()) {
         JsonObject o = arr.add<JsonObject>();
@@ -276,6 +311,7 @@ void PadWeb::attach(WebInterface& web) {
     server->on("/fan/data", HTTP_GET, [this]() { send_json(fan.get_json()); });
     server->on("/led/data", HTTP_GET, [this]() { send_json(get_lights_json()); });
     server->on("/mlx90614/data", HTTP_GET, [this]() { send_json(mlx90614.get_json()); });
+    server->on("/temp_lan/data", HTTP_GET, [this]() { send_json(temp_lan.get_json()); });
     server->on("/ui/config", HTTP_GET, [this]() { send_json(get_ui_json()); });
     server->on("/ui/config", HTTP_POST, [this]() { handle_ui_config_post(); });
 }
@@ -308,7 +344,11 @@ void PadWeb::handle_ui_config_post() {
         if (colors["end"].is<const char*>())
             ok &= set_hot_color(colors["end"].as<const char*>(), false);
     }
-    if (data.cold_color != before.cold_color || data.hot_color != before.hot_color)
+    if (doc["gradient"].is<const char*>())
+        ok &= set_gradient(doc["gradient"].as<const char*>(), false);
+    if (doc["gamma"].is<float>())
+        ok &= set_gamma(doc["gamma"].as<float>(), false);
+    if (data.gradient != before.gradient || data.gamma_x10 != before.gamma_x10)
         save();
 
     JsonArrayConst curve = doc["temp_curve"];
@@ -338,16 +378,36 @@ void PadWeb::handle_ui_config_post() {
 
 void PadWeb::set_cold_cmd(xewe::span<const std::string> args) {
     if (set_cold_color(args[0]))
-        os.serial.print("Cold color set to " + data.cold_color);
+        os.serial.print("Gradient: " + data.gradient);
     else
-        os.serial.print("Failed to set cold color. Use RRGGBB or #RRGGBB.");
+        os.serial.print("Failed to set the cold end. Use RRGGBB or #RRGGBB.");
 }
 
 void PadWeb::set_hot_cmd(xewe::span<const std::string> args) {
     if (set_hot_color(args[0]))
-        os.serial.print("Hot color set to " + data.hot_color);
+        os.serial.print("Gradient: " + data.gradient);
     else
-        os.serial.print("Failed to set hot color. Use RRGGBB or #RRGGBB.");
+        os.serial.print("Failed to set the hot end. Use RRGGBB or #RRGGBB.");
+}
+
+void PadWeb::gradient_cmd(xewe::span<const std::string> args) {
+    if (set_gradient(args[0]))
+        os.serial.print("Gradient: " + data.gradient);
+    else
+        os.serial.print("Failed to set the gradient. Use P:RRGGBB,... with 2 to 8 stops, positions "
+                        "rising from 0 to 1, or default.");
+}
+
+void PadWeb::gamma_cmd(xewe::span<const std::string> args) {
+    char* end = nullptr;
+    const float g = std::strtof(args[0].c_str(), &end);
+    if (end == args[0].c_str() || *end != '\0' || !set_gamma(g)) {
+        os.serial.print("Failed to set gamma. Use 1.0 (none) to 3.0.");
+        return;
+    }
+    char buf[32];
+    snprintf(buf, sizeof(buf), "Gamma %.1f", data.gamma_x10 / 10.0);
+    os.serial.print(buf);
 }
 
 void PadWeb::lights_cmd(xewe::span<const std::string> args) {

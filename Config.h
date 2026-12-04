@@ -149,7 +149,7 @@
 // #define XEWE_LED_BRIGHTNESS_FADE_MS 500
 
 /* Frame period of the render task, ms; 20 ms = 50 fps */
-// #define XEWE_LED_FRAME_MS 20
+#define XEWE_LED_FRAME_MS 17
 
 /* Window of the FPS figure in `$led status`, s */
 // #define XEWE_LED_FPS_WINDOW_S 3

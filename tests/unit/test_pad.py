@@ -127,8 +127,8 @@ def test_post_writes_each_blob_at_most_once():
 def test_sketch_declares_project_modules():
     ino = (ROOT / "xewe-chill-os.ino").read_text()
     declares = re.findall(r"^(\w+)\s+\w+\s*\(.*\);\s*$", ino, re.MULTILINE)
-    assert declares == ["XeWeOs", "Fan", "Mlx90614", "PadWeb"], declares
-    assert "PadWeb pad_web(os, fan, mlx90614, led);" in ino
+    assert declares == ["XeWeOs", "Fan", "Mlx90614", "TempLan", "PadWeb"], declares
+    assert "PadWeb pad_web(os, fan, mlx90614, temp_lan, led);" in ino
     assert "pad_web.attach(web_interface);" in ino
     # the repo modules (led, web_interface) come from src/Modules.h, before PadWeb
     assert ino.index('#include "src/Modules.h"') < ino.index("PadWeb pad_web(")

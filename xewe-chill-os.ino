@@ -21,8 +21,11 @@ Fan fan(os);
 #include "src/Mlx90614/Mlx90614.h"
 Mlx90614 mlx90614(os);
 
+#include "src/TempLan/TempLan.h"
+TempLan temp_lan(os);
+
 #include "src/PadWeb/PadWeb.h"
-PadWeb pad_web(os, fan, mlx90614, led);
+PadWeb pad_web(os, fan, mlx90614, temp_lan, led);
 
 void setup() {
     pad_web.attach(web_interface);
