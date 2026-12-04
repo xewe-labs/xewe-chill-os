@@ -13,7 +13,7 @@ ref = "3.1.2"
 [modules]
 repo = "https://github.com/xewe-labs/xewe-os-modules"
 ref = "led/3.1.2"
-selected = ["wifi", "web-interface", "led"]
+selected = ["wifi", "web-interface", "led", "time", "scheduler"]
 
 [tools]
 repo = "https://github.com/xewe-labs/xewe-os-tools"

@@ -34,7 +34,7 @@ def test_runtime_defaults_match_setting_keys():
     config = (SRC / "Config.h").read_text()
     runtime = config.split("/* ---- end default runtime values ---- */")[0]
     keys = SETTING_KEY.findall(cpp)
-    assert keys == ["url", "period_ms", "stale_ms"]
+    assert keys == ["url", "period_ms", "stale_ms", "avg_ms"]
     for key in keys:
         assert f"#define XEWE_TEMP_LAN_{key.upper()} " in runtime, key
 
@@ -81,4 +81,4 @@ def test_parse_unit_gpp(tmp_path):
     assert run.returncode == 0, run.stdout + run.stderr
     summary = re.search(r"PASSED: (\d+) check\(s\), 0 failure\(s\)", run.stdout)
     assert summary, run.stdout
-    assert int(summary[1]) >= 17
+    assert int(summary[1]) >= 24

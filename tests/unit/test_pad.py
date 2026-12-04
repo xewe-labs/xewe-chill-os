@@ -133,7 +133,7 @@ def test_sketch_declares_project_modules():
     # the repo modules (led, web_interface) come from src/Modules.h, before PadWeb
     assert ino.index('#include "src/Modules.h"') < ino.index("PadWeb pad_web(")
     toml = (ROOT / "xewe.toml").read_text()
-    assert 'selected = ["wifi", "web-interface", "led"]' in toml
+    assert 'selected = ["wifi", "web-interface", "led", "time", "scheduler"]' in toml
 
 
 @pytest.mark.unit

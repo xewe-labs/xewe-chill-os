@@ -39,6 +39,8 @@ xewe::Settings TempLan::settings() const {
             "period_ms", 1000, 600000, XEWE_TEMP_LAN_PERIOD_MS, "Poll period, ms"),
         xewe::setting<&TempLan::stale_ms>("stale_ms", 2000, 3600000, XEWE_TEMP_LAN_STALE_MS,
             "No good reading this long counts as offline, ms"),
+        xewe::setting<&TempLan::avg_ms>("avg_ms", 0, 60000, XEWE_TEMP_LAN_AVG_MS,
+            "Report the mean of the readings from this long, ms; 0 = no averaging"),
     };
     return {table, this};
 }
@@ -62,7 +64,10 @@ void TempLan::loop() {
         seen_seq = seq;
         const float v = fetched.load();
         if (!std::isnan(v)) {
-            temperature = v;
+            last_raw = v;
+            window.add(now, v);
+            const float avg = window.mean(now, avg_ms);
+            temperature = std::isnan(avg) ? v : avg; // avg_ms 0 keeps only this reading
             online = true;
             last_good_ms = now;
             notify();
@@ -71,6 +76,7 @@ void TempLan::loop() {
     if (online && now - last_good_ms > stale_ms) {
         online = false;
         temperature = NAN;
+        window.clear();
         notify();
     }
 
@@ -86,6 +92,7 @@ void TempLan::loop() {
 void TempLan::reset(const bool verbose, const bool do_restart, const bool keep_enabled) {
     online = false;
     temperature = NAN;
+    window.clear();
     // wipes the "temp_lan" namespace and reloads the table defaults
     Module::reset(verbose, do_restart, keep_enabled);
     publish_url();
@@ -96,9 +103,11 @@ std::string TempLan::status(const bool verbose) const {
     s += "\nURL: " + (url.empty() ? std::string("none") : url);
     s += "\nPeriod: " + std::to_string(period_ms) + " ms, stale after " + std::to_string(stale_ms) +
         " ms";
-    char buf[64];
+    char buf[96];
     if (online)
-        snprintf(buf, sizeof(buf), "\nTemperature: %.2f C", temperature);
+        snprintf(buf, sizeof(buf), "\nTemperature: %.2f C (mean of %u over %lu ms, last %.2f C)",
+            temperature, static_cast<unsigned>(window.size()), static_cast<unsigned long>(avg_ms),
+            last_raw);
     else
         snprintf(buf, sizeof(buf), "\nTemperature: offline");
     s += buf;

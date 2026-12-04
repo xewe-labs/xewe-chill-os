@@ -171,3 +171,21 @@
 /*********************/
 /* ---- end led ---- */
 /*********************/
+
+/************************/
+/* ---- start time ---- */
+/************************/
+/* ---- start default runtime values ---- */
+
+/* Timezone offset (time/tz_gmt_str), string literal GMT+HH:MM; detected, asked at first boot */
+// #define XEWE_TIME_TZ_GMT_STR "GMT+00:00"
+
+/* ---- end default runtime values ---- */
+
+/* ---- start compile time defined constants ---- */
+
+/* ---- end compile time defined constants ---- */
+
+/**********************/
+/* ---- end time ---- */
+/**********************/

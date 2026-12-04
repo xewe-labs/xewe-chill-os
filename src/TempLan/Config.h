@@ -16,7 +16,13 @@ doc/config.md. A --define or a line in the project's Config.h wins.
 
 /* Poll period (temp_lan/period_ms), ms, 1000 to 600000 */
 #ifndef XEWE_TEMP_LAN_PERIOD_MS
-#define XEWE_TEMP_LAN_PERIOD_MS 5000
+#define XEWE_TEMP_LAN_PERIOD_MS 1000
+#endif
+
+/* The reported temperature is the mean of the readings from this long (temp_lan/avg_ms), ms,
+ * 0 (no averaging) to 60000 */
+#ifndef XEWE_TEMP_LAN_AVG_MS
+#define XEWE_TEMP_LAN_AVG_MS 10000
 #endif
 
 /* No good reading for this long counts as offline (temp_lan/stale_ms), ms, 2000 to 3600000 */

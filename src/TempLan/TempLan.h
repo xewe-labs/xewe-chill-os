@@ -56,6 +56,7 @@ private:
     std::string url{XEWE_TEMP_LAN_URL}; // table rows; the task reads active_url, never these
     uint32_t period_ms{XEWE_TEMP_LAN_PERIOD_MS};
     uint32_t stale_ms{XEWE_TEMP_LAN_STALE_MS};
+    uint32_t avg_ms{XEWE_TEMP_LAN_AVG_MS};
 
     // written by the task, read by loop()
     std::atomic<float> fetched{NAN};
@@ -65,6 +66,8 @@ private:
     std::atomic<bool> fetch_now{false};
 
     uint32_t seen_seq{0};
+    float last_raw{NAN}; // the latest reading, before averaging
+    temp_lan_parse::WindowAverage window;
     uint32_t last_good_ms{0};
     uint32_t last_request_ms{0};
     bool requested_once{false};
