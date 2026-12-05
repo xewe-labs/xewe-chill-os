@@ -18,6 +18,58 @@ const curveEndColor = document.getElementById("curveEndColor");
 const addPointBtn = document.getElementById("addPointBtn");
 const saveCurveBtn = document.getElementById("saveCurveBtn");
 const curveTableBody = document.getElementById("curveTableBody");
+const stripMode = document.getElementById("stripMode");
+const stripBelow = document.getElementById("stripBelow");
+const nightOn = document.getElementById("nightOn");
+const nightStart = document.getElementById("nightStart");
+const nightEnd = document.getElementById("nightEnd");
+const nightBri = document.getElementById("nightBri");
+const dayBri = document.getElementById("dayBri");
+
+function minutesToTime(m) {
+  const h = String(Math.floor(m / 60)).padStart(2, "0");
+  const min = String(m % 60).padStart(2, "0");
+  return `${h}:${min}`;
+}
+
+function timeToMinutes(value) {
+  const [h, m] = value.split(":").map(Number);
+  return h * 60 + m;
+}
+
+function renderStrip() {
+  const strip = state.ui_config?.strip;
+  if (!strip) return;
+  stripMode.value = strip.mode;
+  stripBelow.value = strip.below;
+  nightOn.checked = strip.night;
+  nightStart.value = minutesToTime(strip.night_start);
+  nightEnd.value = minutesToTime(strip.night_end);
+  nightBri.value = strip.night_bri;
+  dayBri.value = strip.day_bri;
+}
+
+async function saveStrip() {
+  if (!nightStart.value || !nightEnd.value) return;
+  const payload = {
+    strip: {
+      mode: stripMode.value,
+      below: stripBelow.value,
+      night: nightOn.checked,
+      night_start: timeToMinutes(nightStart.value),
+      night_end: timeToMinutes(nightEnd.value),
+      night_bri: clamp(Number(nightBri.value) || 1, 1, 255),
+      day_bri: clamp(Number(dayBri.value) || 1, 1, 255),
+    },
+  };
+  const data = await fetchJson("/ui/config", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  state.ui_config.strip = data.ui_config.strip;
+  renderStrip();
+}
 
 const curveCanvas = document.getElementById("curveCanvas");
 const ctx = curveCanvas.getContext("2d", { alpha: true });
@@ -143,6 +195,7 @@ async function loadState() {
     state.ui_config = data.ui_config;
     normalizeCurve();
     renderCurveEditor();
+    renderStrip();
   }
 
   drawCurve();
@@ -454,6 +507,10 @@ addPointBtn.addEventListener("click", () => {
 });
 
 saveCurveBtn.addEventListener("click", saveCurve);
+
+for (const el of [stripMode, stripBelow, nightOn, nightStart, nightEnd, nightBri, dayBri]) {
+  el.addEventListener("change", saveStrip);
+}
 
 window.addEventListener("resize", drawCurve);
 

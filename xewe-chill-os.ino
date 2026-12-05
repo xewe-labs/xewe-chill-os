@@ -25,7 +25,7 @@ Mlx90614 mlx90614(os);
 TempLan temp_lan(os);
 
 #include "src/PadWeb/PadWeb.h"
-PadWeb pad_web(os, fan, mlx90614, temp_lan, led);
+PadWeb pad_web(os, fan, mlx90614, temp_lan, led, time_module);
 
 void setup() {
     pad_web.attach(web_interface);

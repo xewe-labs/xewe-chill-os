@@ -76,15 +76,16 @@ def test_glue_wiring():
 
 @pytest.mark.unit
 def test_strip_driven_through_led_sync_calls():
-    """The strip: on/off, Solid mode and the curve colour through led.sync_state/sync_mode/sync_color."""
+    """The strip: on/off, the chosen mode and the curve colour through led.sync_state/sync_mode/sync_color."""
     assert re.search(r"SOLID_MODE\s*=\s*0\s*;", (SRC / "PadWeb.h").read_text())
     frame = _update_lights()
     assert "led.sync_state(lit, this)" in frame
-    assert "led.sync_mode(SOLID_MODE, this)" in frame
+    assert "led.sync_mode(data.mode, this)" in frame  # Solid (0) or Brightness Fade (3)
     assert "led.sync_color(target, this)" in frame
     # each call only on a real change
     assert "led.get_state() != lit" in frame
-    assert "led.get_current_mode_id() != SOLID_MODE" in frame
+    assert "led.get_current_mode_id() != data.mode" in frame
+    assert re.search(r"FADE_MODE\s*=\s*3\s*;", (SRC / "PadWeb.h").read_text())
     assert "moved(led.get_rgb(), target, XEWE_PAD_COLOR_STEP, edge)" in frame
 
 
@@ -128,7 +129,7 @@ def test_sketch_declares_project_modules():
     ino = (ROOT / "xewe-chill-os.ino").read_text()
     declares = re.findall(r"^(\w+)\s+\w+\s*\(.*\);\s*$", ino, re.MULTILINE)
     assert declares == ["XeWeOs", "Fan", "Mlx90614", "TempLan", "PadWeb"], declares
-    assert "PadWeb pad_web(os, fan, mlx90614, temp_lan, led);" in ino
+    assert "PadWeb pad_web(os, fan, mlx90614, temp_lan, led, time_module);" in ino
     assert "pad_web.attach(web_interface);" in ino
     # the repo modules (led, web_interface) come from src/Modules.h, before PadWeb
     assert ino.index('#include "src/Modules.h"') < ino.index("PadWeb pad_web(")

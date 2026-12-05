@@ -312,4 +312,14 @@ Rgb led_colour(
     return apply_gamma(gradient_at(stops, t), gamma);
 }
 
+// True when `minute` (0-1439) falls in [start, end); a window may wrap midnight (1380 -> 420).
+// start == end is an empty window.
+inline bool in_window(uint16_t minute, uint16_t start, uint16_t end) {
+    if (start == end)
+        return false;
+    if (start < end)
+        return minute >= start && minute < end;
+    return minute >= start || minute < end;
+}
+
 } // namespace curve_math

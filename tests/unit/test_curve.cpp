@@ -188,6 +188,18 @@ int main() {
         CHECK(parse_gradient("0:#00ffff,1:ff0000", bad) && bad.size() == 2);
     }
 
+    // ---- night window ----
+    {
+        CHECK(in_window(1380, 1380, 420)); // 23:00 starts the night
+        CHECK(in_window(0, 1380, 420)); // midnight
+        CHECK(in_window(419, 1380, 420)); // 06:59
+        CHECK(!in_window(420, 1380, 420)); // 07:00 is day
+        CHECK(!in_window(720, 1380, 420)); // noon
+        CHECK(in_window(600, 540, 1020)); // a daytime window
+        CHECK(!in_window(1020, 540, 1020));
+        CHECK(!in_window(500, 500, 500)); // empty
+    }
+
     {
         // `$fan curve set` argument
         std::vector<Pt> v;

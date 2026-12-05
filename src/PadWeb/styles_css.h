@@ -130,6 +130,27 @@ input[type="color"] {
   cursor: pointer;
 }
 
+select,
+input[type="time"],
+.strip-settings input[type="number"] {
+  background: #0d1326;
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 8px 10px;
+}
+
+.strip-settings {
+  display: flex;
+  gap: 12px 20px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.strip-settings input[type="number"] {
+  width: 80px;
+}
+
 input[type="number"] {
   width: 100%;
   background: #0d1326;

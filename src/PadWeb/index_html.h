@@ -61,6 +61,51 @@ static const char INDEX_HTML[] PROGMEM = R"rawliteral(
 
       <hr>
 
+      <h2>Strip</h2>
+      <div class="strip-settings">
+        <label class="field inline-field">
+          <span>Mode</span>
+          <select id="stripMode">
+            <option value="solid">Solid</option>
+            <option value="fade">Brightness Fade</option>
+          </select>
+        </label>
+
+        <label class="field inline-field">
+          <span>Below the lowest point</span>
+          <select id="stripBelow">
+            <option value="cold">Coldest colour</option>
+            <option value="off">Off</option>
+          </select>
+        </label>
+      </div>
+
+      <hr>
+
+      <h2>Night dim</h2>
+      <div class="strip-settings">
+        <label class="field inline-field">
+          <input id="nightOn" type="checkbox" />
+          <span>On</span>
+        </label>
+        <label class="field inline-field">
+          <span>From</span>
+          <input id="nightStart" type="time" />
+        </label>
+        <label class="field inline-field">
+          <span>Until</span>
+          <input id="nightEnd" type="time" />
+        </label>
+        <label class="field inline-field">
+          <span>Night brightness</span>
+          <input id="nightBri" type="number" min="1" max="255" />
+        </label>
+        <label class="field inline-field">
+          <span>Day brightness</span>
+          <input id="dayBri" type="number" min="1" max="255" />
+        </label>
+      </div>
+
     </div>
   </div>
 

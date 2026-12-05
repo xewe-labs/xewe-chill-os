@@ -42,8 +42,8 @@ bool same_curve(const std::vector<FanCurvePoint>& a, const std::vector<FanCurveP
 static_assert(XEWE_PAD_COLOR_MIN_MS >= XEWE_LED_MODE_FADE_MS,
     "XEWE_PAD_COLOR_MIN_MS must not be shorter than the led module's colour fade");
 
-PadWeb::PadWeb(
-    xewe::Os& host, Fan& fan_ref, Mlx90614& mlx90614_ref, TempLan& temp_lan_ref, Led& led_ref)
+PadWeb::PadWeb(xewe::Os& host, Fan& fan_ref, Mlx90614& mlx90614_ref, TempLan& temp_lan_ref,
+    Led& led_ref, Time& time_ref)
     : xewe::Module(host,
           /* id                  */ "pad",
           /* name                */ "Pad",
@@ -53,7 +53,8 @@ PadWeb::PadWeb(
           /* requires_init_setup */ false,
           /* can_be_disabled     */ false,
           /* has_cli_cmds        */ true),
-      fan(fan_ref), mlx90614(mlx90614_ref), temp_lan(temp_lan_ref), led(led_ref) {
+      fan(fan_ref), mlx90614(mlx90614_ref), temp_lan(temp_lan_ref), led(led_ref),
+      time_module(time_ref) {
     // no add_requirement(): the page and the strip keep working while fan or mlx90614 is disabled
     mlx90614.listeners.add(this);
     temp_lan.listeners.add(this);
@@ -71,6 +72,20 @@ PadWeb::PadWeb(
         "<P:RRGGBB,...|default>",
         "$pad gradient 0:00FFFF,0.35:968CFF,0.6:FF8000,1:FF0000", 1,
         [this](xewe::span<const std::string> args) { gradient_cmd(args); }});
+
+    register_command({"mode", "Strip mode while it follows the temperature: <solid|fade>",
+        "$pad mode fade", 1, [this](xewe::span<const std::string> args) { mode_cmd(args); }});
+
+    register_command({"below", "Below the curve's first point: <cold|off> (coldest colour or dark)",
+        "$pad below cold", 1, [this](xewe::span<const std::string> args) { below_cmd(args); }});
+
+    register_command({"night", "Turn the night dim off: <off>", "$pad night off", 1,
+        [this](xewe::span<const std::string> args) { night_cmd(args); }});
+
+    register_command({"night",
+        "Dim at night: <start HH:MM> <end HH:MM> <night brightness 1-255> <day brightness 1-255>",
+        "$pad night 23:00 07:00 5 255", 4,
+        [this](xewe::span<const std::string> args) { night_cmd(args); }});
 
     register_command({"gamma", "Set the strip gamma, 1.0 (none) to 3.0: <gamma>", "$pad gamma 2.2",
         1, [this](xewe::span<const std::string> args) { gamma_cmd(args); }});
@@ -103,6 +118,16 @@ void PadWeb::begin_routines_required() {
         use_default_gradient();
     if (data.gamma_x10 < 10 || data.gamma_x10 > 30)
         data.gamma_x10 = PadStore{}.gamma_x10;
+    if (data.mode != SOLID_MODE && data.mode != FADE_MODE)
+        data.mode = SOLID_MODE;
+    if (data.night_start > 1439 || data.night_end > 1439 || data.night_bri == 0 ||
+        data.day_bri == 0) {
+        const PadStore d;
+        data.night_start = d.night_start;
+        data.night_end = d.night_end;
+        data.night_bri = d.night_bri;
+        data.day_bri = d.day_bri;
+    }
     last_update_ms = millis();
 }
 
@@ -112,6 +137,7 @@ void PadWeb::loop() {
         return;
     last_update_ms = now;
     update_lights(now);
+    update_night();
 }
 
 void PadWeb::reset(const bool verbose, const bool do_restart, const bool keep_enabled) {
@@ -125,6 +151,13 @@ std::string PadWeb::status(const bool verbose) const {
     std::string s = Module::status(false);
     s += std::string("\n  Lights: ") +
         (data.lights ? "on (strip follows the temperature)" : "off (strip left to $led)");
+    s += std::string("\n  Mode: ") + (data.mode == FADE_MODE ? "fade" : "solid");
+    s += std::string("\n  Below first point: ") + (data.keep_cold ? "coldest colour" : "off");
+    char n[96];
+    snprintf(n, sizeof(n), "\n  Night: %s %02u:%02u-%02u:%02u, brightness %u at night, %u by day",
+        data.night ? "on" : "off", data.night_start / 60, data.night_start % 60,
+        data.night_end / 60, data.night_end % 60, data.night_bri, data.day_bri);
+    s += n;
     s += "\n  Gradient: " + data.gradient;
     char g[32];
     snprintf(g, sizeof(g), "\n  Gamma: %.1f", data.gamma_x10 / 10.0);
@@ -167,15 +200,15 @@ void PadWeb::update_lights(uint32_t now) {
         return;
 
     const auto& points = fan.get_curve();
-    lit = curve_math::leds_on(points, temperature, lit);
+    lit = data.keep_cold || curve_math::leds_on(points, temperature, lit);
     bool changed = false;
     if (led.get_state() != lit) {
         led.sync_state(lit, this);
         changed = true;
     }
     if (lit) {
-        if (led.get_current_mode_id() != SOLID_MODE) {
-            led.sync_mode(SOLID_MODE, this);
+        if (led.get_current_mode_id() != data.mode) {
+            led.sync_mode(data.mode, this);
             changed = true;
         }
         const curve_math::Rgb c =
@@ -246,6 +279,61 @@ bool PadWeb::set_gamma(float gamma, bool persist) {
     return true;
 }
 
+// Applies the day or night brightness when the phase changes (and once after boot or a change of
+// the settings), so `$led set_brightness` still works in between.
+void PadWeb::update_night() {
+    if (!data.night || !data.lights) {
+        night_phase = -1;
+        return;
+    }
+    const tm t = time_module.get_current_time();
+    if (t.tm_year < 70) // clock not synced yet
+        return;
+    const uint16_t minute = static_cast<uint16_t>(t.tm_hour * 60 + t.tm_min);
+    const int8_t phase = curve_math::in_window(minute, data.night_start, data.night_end) ? 1 : 0;
+    if (phase == night_phase)
+        return;
+    night_phase = phase;
+    led.sync_brightness(phase ? data.night_bri : data.day_bri, this);
+}
+
+bool PadWeb::set_mode(uint8_t mode, bool persist) {
+    if (mode != SOLID_MODE && mode != FADE_MODE)
+        return false;
+    if (mode == data.mode)
+        return true;
+    data.mode = mode;
+    if (persist)
+        save();
+    return true;
+}
+
+void PadWeb::set_keep_cold(bool keep, bool persist) {
+    if (keep == data.keep_cold)
+        return;
+    data.keep_cold = keep;
+    if (persist)
+        save();
+}
+
+bool PadWeb::set_night(
+    bool on, uint16_t start, uint16_t end, uint8_t night_bri, uint8_t day_bri, bool persist) {
+    if (start > 1439 || end > 1439 || night_bri == 0 || day_bri == 0)
+        return false;
+    if (on == data.night && start == data.night_start && end == data.night_end &&
+        night_bri == data.night_bri && day_bri == data.day_bri)
+        return true;
+    data.night = on;
+    data.night_start = start;
+    data.night_end = end;
+    data.night_bri = night_bri;
+    data.day_bri = day_bri;
+    night_phase = -1; // apply the new values at the next check
+    if (persist)
+        save();
+    return true;
+}
+
 void PadWeb::set_lights(bool on) {
     if (data.lights == on)
         return;
@@ -264,6 +352,14 @@ std::string PadWeb::get_ui_json() const {
     colors["end"] = curve_math::to_hex(stops.back().c);
     doc["gradient"] = data.gradient;
     doc["gamma"] = data.gamma_x10 / 10.0f;
+    JsonObject strip = doc["strip"].to<JsonObject>();
+    strip["mode"] = data.mode == FADE_MODE ? "fade" : "solid";
+    strip["below"] = data.keep_cold ? "cold" : "off";
+    strip["night"] = data.night;
+    strip["night_start"] = data.night_start;
+    strip["night_end"] = data.night_end;
+    strip["night_bri"] = data.night_bri;
+    strip["day_bri"] = data.day_bri;
     JsonArray arr = doc["temp_curve"].to<JsonArray>();
     for (const auto& p : fan.get_curve()) {
         JsonObject o = arr.add<JsonObject>();
@@ -348,7 +444,37 @@ void PadWeb::handle_ui_config_post() {
         ok &= set_gradient(doc["gradient"].as<const char*>(), false);
     if (doc["gamma"].is<float>())
         ok &= set_gamma(doc["gamma"].as<float>(), false);
-    if (data.gradient != before.gradient || data.gamma_x10 != before.gamma_x10)
+    JsonObjectConst strip = doc["strip"];
+    if (!strip.isNull()) {
+        if (strip["mode"].is<const char*>()) {
+            const std::string m = strip["mode"].as<const char*>();
+            ok &= (m == "solid" || m == "fade") &&
+                set_mode(m == "fade" ? FADE_MODE : SOLID_MODE, false);
+        }
+        if (strip["below"].is<const char*>())
+            set_keep_cold(std::string(strip["below"].as<const char*>()) != "off", false);
+        if (strip["night"].is<bool>() || strip["night_start"].is<int>() ||
+            strip["night_end"].is<int>() || strip["night_bri"].is<int>() ||
+            strip["day_bri"].is<int>()) {
+            auto num = [&strip](const char* k, int fallback) {
+                return strip[k].is<int>() ? strip[k].as<int>() : fallback;
+            };
+            const int ns = num("night_start", data.night_start),
+                      ne = num("night_end", data.night_end);
+            const int nb = num("night_bri", data.night_bri), db = num("day_bri", data.day_bri);
+            const bool in_range = ns >= 0 && ns <= 1439 && ne >= 0 && ne <= 1439 && nb >= 1 &&
+                nb <= 255 && db >= 1 && db <= 255;
+            ok &= in_range &&
+                set_night(strip["night"].is<bool>() ? strip["night"].as<bool>() : data.night,
+                    static_cast<uint16_t>(ns), static_cast<uint16_t>(ne), static_cast<uint8_t>(nb),
+                    static_cast<uint8_t>(db), false);
+        }
+    }
+    if (data.gradient != before.gradient || data.gamma_x10 != before.gamma_x10 ||
+        data.mode != before.mode || data.keep_cold != before.keep_cold ||
+        data.night != before.night || data.night_start != before.night_start ||
+        data.night_end != before.night_end || data.night_bri != before.night_bri ||
+        data.day_bri != before.day_bri)
         save();
 
     JsonArrayConst curve = doc["temp_curve"];
@@ -408,6 +534,64 @@ void PadWeb::gamma_cmd(xewe::span<const std::string> args) {
     char buf[32];
     snprintf(buf, sizeof(buf), "Gamma %.1f", data.gamma_x10 / 10.0);
     os.serial.print(buf);
+}
+
+namespace {
+// "HH:MM" -> minutes from midnight; -1 on anything else
+int parse_hhmm(const std::string& s) {
+    const size_t c = s.find(':');
+    if (c == std::string::npos || c == 0 || c + 3 != s.size())
+        return -1;
+    char* e1 = nullptr;
+    char* e2 = nullptr;
+    const std::string hs = s.substr(0, c), ms = s.substr(c + 1);
+    const long h = std::strtol(hs.c_str(), &e1, 10), m = std::strtol(ms.c_str(), &e2, 10);
+    if (*e1 != '\0' || *e2 != '\0' || h < 0 || h > 23 || m < 0 || m > 59)
+        return -1;
+    return static_cast<int>(h * 60 + m);
+}
+} // namespace
+
+void PadWeb::mode_cmd(xewe::span<const std::string> args) {
+    if (args[0] != "solid" && args[0] != "fade") {
+        os.serial.print("Usage: $pad mode <solid|fade>");
+        return;
+    }
+    set_mode(args[0] == "fade" ? FADE_MODE : SOLID_MODE);
+    os.serial.print("Pad mode " + args[0]);
+}
+
+void PadWeb::below_cmd(xewe::span<const std::string> args) {
+    if (args[0] != "cold" && args[0] != "off") {
+        os.serial.print("Usage: $pad below <cold|off>");
+        return;
+    }
+    set_keep_cold(args[0] == "cold");
+    os.serial.print(data.keep_cold ? "Below the first point: coldest colour."
+                                   : "Below the first point: strip off.");
+}
+
+// "off", or "HH:MM HH:MM night day".
+void PadWeb::night_cmd(xewe::span<const std::string> args) {
+    const std::vector<std::string> a(args.begin(), args.end());
+    if (a.size() == 1 && a[0] == "off") {
+        set_night(false, data.night_start, data.night_end, data.night_bri, data.day_bri);
+        os.serial.print("Night dim off.");
+        return;
+    }
+    const int start = a.size() == 4 ? parse_hhmm(a[0]) : -1;
+    const int end = a.size() == 4 ? parse_hhmm(a[1]) : -1;
+    const long nb = a.size() == 4 ? std::strtol(a[2].c_str(), nullptr, 10) : 0;
+    const long db = a.size() == 4 ? std::strtol(a[3].c_str(), nullptr, 10) : 0;
+    if (start < 0 || end < 0 || nb < 1 || nb > 255 || db < 1 || db > 255 ||
+        !set_night(true, static_cast<uint16_t>(start), static_cast<uint16_t>(end),
+            static_cast<uint8_t>(nb), static_cast<uint8_t>(db))) {
+        os.serial.print(
+            "Usage: $pad night off, or $pad night <HH:MM> <HH:MM> <night 1-255> <day 1-255>");
+        return;
+    }
+    os.serial.print("Night dim on: " + a[0] + " to " + a[1] + ", brightness " + a[2] +
+        " at night, " + a[3] + " by day.");
 }
 
 void PadWeb::lights_cmd(xewe::span<const std::string> args) {
